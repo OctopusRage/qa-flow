@@ -60,8 +60,31 @@ export async function resolveTarget(token: string, target: string, threadInput?:
 
 export type PostResult = { channel: string; ts: string; permalink?: string };
 
+/**
+ * Refuse a thread ts that is not a message in `channel`. Slack does not reject
+ * one: chat.postMessage and files.completeUploadExternal post a new top-level
+ * message instead, so a caller that pairs a thread with the wrong channel puts
+ * the report in a channel nobody expects (Hermes case 818: a #product-auto ts
+ * sent with C01HU4JV571, 2026-12-03). A token without history scope cannot
+ * check, and is let through as before.
+ */
+async function assertThread(token: string, channel: string, threadTs: string): Promise<void> {
+  let r: SlackResponse;
+  try {
+    r = await call(token, 'conversations.replies', { channel, ts: threadTs, limit: 1 }, true);
+  } catch (e) {
+    const msg = (e as Error).message;
+    if (/missing_scope|not_allowed_token_type/.test(msg)) return;
+    if (/thread_not_found|message_not_found/.test(msg)) throw new Error(`Thread ${threadTs} is not in channel ${channel}: nothing posted`);
+    throw e;
+  }
+  const msgs = (r.messages as { ts: string }[] | undefined) ?? [];
+  if (!msgs.some((m) => m.ts === threadTs)) throw new Error(`Thread ${threadTs} is not in channel ${channel}: nothing posted`);
+}
+
 /** Post text plus images. Slack takes at most 10 files per message, so extra images follow as replies. */
 export async function postReport(token: string, channel: string, threadTs: string | undefined, text: string, images: { path: string; title: string }[]): Promise<PostResult> {
+  if (threadTs) await assertThread(token, channel, threadTs);
   if (!images.length) {
     const r = await call(token, 'chat.postMessage', { channel, text, thread_ts: threadTs, unfurl_links: false });
     const ts = String(r.ts);
